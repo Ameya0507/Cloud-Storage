@@ -1,4 +1,5 @@
 import { ApiError, downloadUrl, networkApi, type DriveNode, type Owner, type Page, type TrashNode } from './api';
+import { demoFiles } from './demo-fixtures';
 import { validateName } from './format';
 
 export const demoMode = import.meta.env.VITE_USE_API !== 'true';
@@ -6,14 +7,14 @@ const rootId = 'demo-root';
 const owner: Owner = { id: 'demo-owner', rootId, email: 'demo@aether.local', csrfToken: '' };
 const nodes = new Map<string, DriveNode>();
 const trashRoots = new Map<string, TrashNode>();
-const contents = new Map<string, Blob>();
+const contents = new Map<string, File>();
 const limitBytes = 5_000_000_000;
 const demoFileLimit = 250_000_000;
 const demoTabLimit = 300_000_000;
 const chunkSize = 4 * 1024 * 1024;
 const uploads = new Map<string, {
-  id: string; parentId: string; name: string; type: string; size: number;
-  chunks: Map<number, ArrayBuffer>; state: string; node?: DriveNode;
+  id: string; parentId: string; name: string; size: number; file?: File;
+  chunks: Map<number, string>; state: string; node?: DriveNode;
 }>();
 
 function timestamp(daysAgo = 0, hours = 10) {
@@ -31,9 +32,18 @@ fixture(rootId, 'Files', 'FOLDER', null, null, 0);
 fixture('archive', 'Archive', 'FOLDER', rootId, null, 5);
 fixture('projects', 'Projects', 'FOLDER', rootId, null, 0);
 fixture('reference', 'Reference', 'FOLDER', rootId, null, 1);
-fixture('reading', 'Reading list.md', 'FILE', rootId, 2_800, 0);
-fixture('field', 'Field notes.txt', 'FILE', rootId, 4_200, 1);
-fixture('inventory', 'Studio inventory.csv', 'FILE', rootId, 36_200, 3);
+if (demoMode) {
+  const files = demoFiles();
+  const sources = [
+    ['field', rootId, 1], ['proof', rootId, 0], ['map', rootId, 3],
+    ['reading', 'projects', 0], ['inventory', 'reference', 3],
+  ] as const;
+  for (const [id, parent, age] of sources) {
+    const file = files[id];
+    fixture(id, file.name, 'FILE', parent, file.size, age);
+    contents.set(id, file);
+  }
+}
 fixture('overview', 'Project overview.md', 'FILE', 'projects', 12_800, 2);
 fixture('contacts', 'Contacts.csv', 'FILE', 'reference', 7_200, 4);
 fixture('recordings', 'Recordings', 'FOLDER', 'archive', null, 14);
@@ -203,7 +213,7 @@ const demoApi: typeof networkApi = {
     const imported = [...contents.values()].reduce((sum, blob) => sum + blob.size, 0);
     if (imported + reservedBytes + file.size > demoTabLimit) fail(413, 'This tab can hold up to 300 MB of imported files. Delete an imported file forever to make room.');
     if (file.size + activeBytes + trashBytes + reservedBytes > limitBytes) fail(413, 'There is not enough space for this file.');
-    uploads.set(key, { id: key, parentId, name: file.name.trim(), type: file.type, size: file.size, chunks: new Map(), state: 'uploading' });
+    uploads.set(key, { id: key, parentId, name: file.name.trim(), size: file.size, file, chunks: new Map(), state: 'uploading' });
     return { id: key, chunkSize };
   },
   async uploadState(id) {
@@ -213,30 +223,31 @@ const demoApi: typeof networkApi = {
   },
   async uploadChunk(id, index, data, digest) {
     const upload = uploads.get(id);
-    if (!upload || upload.state !== 'uploading') fail(409, 'This transfer is no longer accepting data.');
-    const expected = Math.min(chunkSize, upload.size - index * chunkSize);
+    if (!upload?.file || upload.state !== 'uploading') fail(409, 'This transfer is no longer accepting data.');
+    const file = upload.file;
+    const expected = Math.min(chunkSize, file.size - index * chunkSize);
     if (!Number.isInteger(index) || index < 0 || expected <= 0 || data.byteLength !== expected) fail(400, 'This chunk has an invalid length.');
     const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', data));
     const actual = Array.from(bytes, part => part.toString(16).padStart(2, '0')).join('');
     if (actual !== digest) fail(400, 'This chunk did not match its checksum.');
     const previous = upload.chunks.get(index);
     if (previous) {
-      const incoming = new Uint8Array(data);
-      if (new Uint8Array(previous).some((part, i) => part !== incoming[i])) fail(409, 'This chunk already contains different bytes.');
+      if (previous !== digest) fail(409, 'This chunk already contains different bytes.');
       return;
     }
+    const start = index * chunkSize;
+    const original = new Uint8Array(await file.slice(start, start + expected).arrayBuffer());
+    const incoming = new Uint8Array(data);
+    if (original.some((part, i) => part !== incoming[i])) fail(409, 'This chunk could not be matched to the imported file.');
     await new Promise(resolve => window.setTimeout(resolve, 150));
     if (upload.state !== 'uploading') fail(409, 'This transfer was cancelled.');
-    upload.chunks.set(index, data);
+    upload.chunks.set(index, digest);
   },
   async completeUpload(id) {
     const upload = uploads.get(id);
     if (!upload || upload.state === 'cancelled') fail(404, 'This transfer is unavailable.');
     if (upload.node) return upload.node;
-    if (upload.chunks.size !== Math.ceil(upload.size / chunkSize)) fail(409, 'The transfer is missing chunks.');
-    const parts = [...upload.chunks].sort(([a], [b]) => a - b).map(([, data]) => data);
-    const blob = new Blob(parts, { type: upload.type || 'application/octet-stream' });
-    if (blob.size !== upload.size) fail(409, 'The transfer is missing data.');
+    if (!upload.file || upload.chunks.size !== Math.ceil(upload.size / chunkSize)) fail(409, 'The transfer is missing chunks.');
     let name = upload.name;
     const dot = name.lastIndexOf('.');
     const basename = dot > 0 ? name.slice(0, dot) : name;
@@ -250,9 +261,10 @@ const demoApi: typeof networkApi = {
       }
       name = shortened + suffix + safeExtension;
     }
-    const node = create(upload.parentId, name, 'FILE', blob.size);
-    contents.set(node.id, blob);
+    const node = create(upload.parentId, name, 'FILE', upload.size);
+    contents.set(node.id, upload.file);
     upload.node = node;
+    upload.file = undefined;
     upload.state = 'available';
     upload.chunks.clear();
     return node;
@@ -261,6 +273,7 @@ const demoApi: typeof networkApi = {
     const upload = uploads.get(id);
     if (!upload || upload.state === 'available') fail(409, 'This transfer has already finished.');
     upload.state = 'cancelled';
+    upload.file = undefined;
     upload.chunks.clear();
   },
 };
@@ -272,9 +285,8 @@ export function download(item: DriveNode) {
     window.location.assign(downloadUrl(item.id));
     return;
   }
-  // Fixtures describe sample files; only imported files have real content.
   const content = contents.get(item.id);
-  if (!content) fail(404, 'This sample lists metadata only. Import a file to try downloading.');
+  if (!content) fail(404, 'This sample lists metadata only.');
   const link = document.createElement('a');
   const url = URL.createObjectURL(content);
   link.href = url;
@@ -285,4 +297,8 @@ export function download(item: DriveNode) {
 
 export function canDownload(item: DriveNode) {
   return item.kind === 'FILE' && (!demoMode || contents.has(item.id));
+}
+
+export function localFile(id: string) {
+  return demoMode ? contents.get(id) : undefined;
 }

@@ -6,7 +6,7 @@ import { type Notify } from '../app/feedback';
 import { usePreferences } from '../app/preferences';
 import { DirectoryStrip, LocationHeading } from '../components/layout';
 import { LoadingRows, Menu, MenuItem, Paging, usePages } from '../components/ui';
-import { ApiError, problem, type DriveNode, type Owner, type TrashNode } from '../lib/api';
+import { ApiError, problem, type DriveNode, type Owner } from '../lib/api';
 import { api, canDownload, download } from '../lib/service';
 import { OperationDialog, useAncestors, type Operation } from './drive-dialogs';
 import { EmptyFiles, FilesView } from './files-view';
@@ -40,19 +40,21 @@ export function useRefresh() {
   }, [client]);
 }
 
-export function Drive({ owner, offline, notify, parent, search = false, onSearch }: WorkspaceProps & { parent: string; search?: boolean; onSearch: () => void }) {
+export type DriveActions = { onSearch: () => void; onPreview: (item: DriveNode) => void; onRestoreConflict: (items: DriveNode[]) => void };
+export function Drive({ owner, offline, notify, parent, search = false, onSearch, onPreview, onRestoreConflict }: WorkspaceProps & DriveActions & { parent: string; search?: boolean }) {
   const [params, setParams] = useSearchParams();
   const q = (params.get('q') ?? '').trim();
-  const type = params.get('type') ?? undefined;
+  const requestedType = params.get('type');
+  const type = requestedType === 'FILE' || requestedType === 'FOLDER' ? requestedType : undefined;
   const sort = sorts.some(([key]) => key === params.get('sort')) ? params.get('sort') ?? undefined : undefined;
   const folder = useQuery({ queryKey: ['node', parent], enabled: !search && parent !== owner.rootId, queryFn: ({ signal }) => api.node(parent, signal) });
   const ancestors = useAncestors(folder.data, owner.rootId);
-  const title = search ? 'Search' : folder.data?.name ?? 'Files';
+  const title = search ? 'Search' : parent === owner.rootId ? 'Files' : folder.data?.name ?? 'Folder';
   useEffect(() => { document.title = `${title} · Aether Drive`; }, [title]);
   return <div className="workspace-inner">
     <DirectoryStrip title={title} inFiles={!search && parent !== owner.rootId} ancestors={ancestors.data} />
     <DriveListing key={JSON.stringify([parent, search, q, type, sort])} owner={owner} offline={offline} notify={notify} parent={parent}
-      title={title} search={search} onSearch={onSearch} q={q} type={type} sort={sort} setParam={(key, value) => {
+      title={title} search={search} onSearch={onSearch} onPreview={onPreview} onRestoreConflict={onRestoreConflict} q={q} type={type} sort={sort} setParam={(key, value) => {
         const next = new URLSearchParams(params);
         if (value) next.set(key, value); else next.delete(key);
         setParams(next);
@@ -60,14 +62,13 @@ export function Drive({ owner, offline, notify, parent, search = false, onSearch
   </div>;
 }
 
-function DriveListing({ owner, offline, notify, parent, title, search, onSearch, q, type, sort, setParam }: WorkspaceProps & {
-  parent: string; title: string; search: boolean; onSearch: () => void; q: string; type: string | undefined; sort: string | undefined;
+function DriveListing({ owner, offline, notify, parent, title, search, onSearch, onPreview, onRestoreConflict, q, type, sort, setParam }: WorkspaceProps & DriveActions & {
+  parent: string; title: string; search: boolean; q: string; type: string | undefined; sort: string | undefined;
   setParam: (key: string, value: string | undefined) => void;
 }) {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [selectMode, setSelectMode] = useState(false);
   const [operation, setOperation] = useState<Operation | null>(null);
-  const [queuedRecovery, setQueuedRecovery] = useState<TrashNode[]>([]);
   const [working, setWorking] = useState(false);
   const selectionAnchor = useRef<string | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
@@ -122,7 +123,7 @@ function DriveListing({ owner, offline, notify, parent, title, search, onSearch,
 
   function open(item: DriveNode) {
     if (item.kind === 'FOLDER') navigate(`/drive/${item.id}`);
-    else setOperation({ kind: 'details', item });
+    else onPreview(item);
   }
 
   function getFile(item: DriveNode) {
@@ -141,21 +142,20 @@ function DriveListing({ owner, offline, notify, parent, title, search, onSearch,
             refresh();
             if (result.succeeded.length) notify({ text: `${result.succeeded.length === 1 ? 'Item' : `${result.succeeded.length} items`} restored.` });
             if (result.failed.length) {
-              const at = new Date().toISOString();
               const conflicts = result.failed.filter(({ error }) => error instanceof ApiError && [404, 409].includes(error.status));
-              if (conflicts.length) setQueuedRecovery(conflicts.map(({ item }) => ({ ...item, originalParentId: item.parentId, trashedAt: at, purgeAt: '' })));
-              else notify({ text: `Could not restore all items. Try again in Trash. ${problem(result.failed[0].error)}`, error: true });
+              if (conflicts.length) onRestoreConflict(conflicts.map(({ item }) => item));
+              if (conflicts.length < result.failed.length) notify({ text: 'Could not restore all items. Try again in Trash.', error: true });
             }
           });
         } });
       }
       if (failed.length) notify({ text: `${failed.length === 1 ? failed[0].item.name : `${failed.length} items`} could not be moved. ${problem(failed[0].error)}`, error: true });
     } finally { setWorking(false); refresh(); }
-  }, [disabled, notify, refresh]);
+  }, [disabled, notify, onRestoreConflict, refresh]);
 
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
-      if (operation || queuedRecovery.length || document.querySelector('[role="dialog"],[role="menu"]') ||
+      if (operation || document.querySelector('[role="dialog"],[role="menu"]') ||
           (event.target instanceof HTMLElement && event.target.closest('input,textarea,select,[contenteditable="true"]'))) return;
       if (event.target instanceof HTMLElement && event.target !== document.body && !event.target.closest('#workspace')) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a' && items.length) {
@@ -166,27 +166,22 @@ function DriveListing({ owner, offline, notify, parent, title, search, onSearch,
     }
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
-  }, [clear, disabled, items, operation, queuedRecovery.length, selection, trash]);
+  }, [clear, disabled, items, operation, selection, trash]);
 
   async function submit(values: { name: string; parentId: string }) {
-    const active = operation ?? (queuedRecovery[0] ? { kind: 'restore' as const, item: queuedRecovery[0] } : null);
-    if (!active) return;
+    if (!operation) return;
     try {
-      switch (active.kind) {
+      switch (operation.kind) {
         case 'create':
           await api.folder(parent, values.name);
           notify({ text: 'Folder created.' });
           break;
         case 'rename':
-          await api.patch(active.item, { name: values.name });
+          await api.patch(operation.item, { name: values.name });
           notify({ text: 'Item renamed.' });
           break;
-        case 'restore':
-          await api.restore(active.item.id, values);
-          notify({ text: 'Item restored.' });
-          break;
         case 'move': {
-          const { succeeded, failed } = await settle(active.items.filter(item => item.parentId !== values.parentId), item => api.patch(item, { parentId: values.parentId }));
+          const { succeeded, failed } = await settle(operation.items.filter(item => item.parentId !== values.parentId), item => api.patch(item, { parentId: values.parentId }));
           if (succeeded.length) notify({ text: `Moved ${succeeded.length} ${succeeded.length === 1 ? 'item' : 'items'}.` });
           if (failed.length) {
             const ids = new Set(failed.map(({ item }) => item.id));
@@ -200,8 +195,8 @@ function DriveListing({ owner, offline, notify, parent, title, search, onSearch,
       }
       refresh();
     } catch (error) {
-      if (active.kind === 'rename' && error instanceof ApiError && error.status === 412) {
-        try { setOperation({ kind: 'rename', item: await api.node(active.item.id) }); } catch { /* Keep the attempted input visible. */ }
+      if (operation.kind === 'rename' && error instanceof ApiError && error.status === 412) {
+        try { setOperation({ kind: 'rename', item: await api.node(operation.item.id) }); } catch { /* Keep the attempted input visible. */ }
       }
       return problem(error);
     } finally { refresh(); }
@@ -210,7 +205,6 @@ function DriveListing({ owner, offline, notify, parent, title, search, onSearch,
   const next = pages.advance(listing.data?.nextCursor);
   const count = listing.data?.total !== undefined ? `${listing.data.total} ${listing.data.total === 1 ? 'item' : 'items'}` :
     listing.data ? `${items.length} shown` : undefined;
-  const activeDialog = operation ?? (queuedRecovery[0] ? { kind: 'restore' as const, item: queuedRecovery[0] } : null);
   const payload = (data: FileList | File[]) => {
     if (!disabled) transfer.queue(Array.from(data), parent, title);
   };
@@ -289,7 +283,7 @@ function DriveListing({ owner, offline, notify, parent, title, search, onSearch,
         operation={setOperation} trash={item => void trash(selected.has(item.id) ? selection : [item])} download={getFile} /> : <EmptyFiles search={search} />)}
     <Paging index={pages.index} next={next && (() => { clear(); next(); })} previous={pages.previous && (() => { clear(); pages.previous?.(); })} />
     {dragging && <div className="drop-boundary"><UploadCloud size={30} /> Drop files into {title}</div>}
-    {activeDialog && <OperationDialog key={operation?.kind ?? queuedRecovery[0]?.id} operation={activeDialog} offline={offline} root={owner.rootId}
-      onClose={() => operation ? setOperation(null) : setQueuedRecovery(queue => queue.slice(1))} onSubmit={submit} onDownload={getFile} />}
+    {operation && <OperationDialog key={operation.kind} operation={operation} offline={offline} root={owner.rootId}
+      onClose={() => setOperation(null)} onSubmit={submit} onDownload={getFile} />}
   </div>;
 }

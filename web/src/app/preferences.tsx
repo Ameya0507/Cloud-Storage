@@ -24,9 +24,17 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   const [view, changeView] = useState<View>(() => stored('view') === 'grid' ? 'grid' : 'list');
   const [opaque, changeOpaque] = useState(() => stored('opaque') === 'true');
   useLayoutEffect(() => {
-    document.documentElement.dataset.theme = theme;
+    const { dataset } = document.documentElement;
+    dataset.themeSwitching = 'true';
+    dataset.theme = theme;
+    let frame = window.requestAnimationFrame(() => {
+      frame = window.requestAnimationFrame(() => { delete dataset.themeSwitching; });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [theme]);
+  useLayoutEffect(() => {
     document.documentElement.dataset.opaque = String(opaque);
-  }, [theme, opaque]);
+  }, [opaque]);
   return <Preferences.Provider value={{
     theme, view, opaque,
     setTheme(value) { store('theme', value); changeTheme(value); },

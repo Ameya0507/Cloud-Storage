@@ -46,6 +46,7 @@ export function FilesView({ items, selected, view, selectMode, offline, select, 
     return <Menu label={`Actions for ${item.name}`} trigger={<button type="button" className="icon-button item-more"
       aria-label={`Actions for ${item.name}`} title="Actions" onClick={event => event.stopPropagation()}><MoreHorizontal size={20} /></button>}>
       <MenuItem onSelect={() => operation({ kind: 'details', item })}>Details</MenuItem>
+      {item.kind === 'FILE' && <MenuItem onSelect={() => open(item)}>Preview</MenuItem>}
       {canDownload(item) && <MenuItem onSelect={() => download(item)}>Download</MenuItem>}
       {!offline && <>
         <MenuItem onSelect={() => operation({ kind: 'rename', item })}>Rename</MenuItem>
@@ -55,7 +56,7 @@ export function FilesView({ items, selected, view, selectMode, offline, select, 
     </Menu>;
   }
   if (view === 'grid') return <ul className={`file-grid${selectMode ? ' select-mode' : ''}`} aria-label="Files">
-    {items.map(item => <li key={item.id} className={`file-tile${selected.has(item.id) ? ' selected' : ''}`}
+    {items.map(item => <li key={item.id} data-node-id={item.id} className={`file-tile${selected.has(item.id) ? ' selected' : ''}`}
       onClick={event => blank(event, item)} onContextMenu={event => context(event, item)} onKeyDown={event => {
         if (event.key === 'F10' && event.shiftKey) { event.preventDefault(); showActions(event.currentTarget); }
       }}>
@@ -76,7 +77,7 @@ export function FilesView({ items, selected, view, selectMode, offline, select, 
       <th scope="col">Name</th><th scope="col" className="modified-cell">Modified</th><th scope="col" className="size-cell">Size</th>
       <th scope="col"><span className="sr-only">Actions</span></th>
     </tr></thead>
-    <tbody>{items.map(item => <tr key={item.id} className={selected.has(item.id) ? 'selected' : ''}
+    <tbody>{items.map(item => <tr key={item.id} data-node-id={item.id} className={selected.has(item.id) ? 'selected' : ''}
       onClick={event => blank(event, item)} onDoubleClick={event => { if (!selectMode && !(event.target as HTMLElement).closest('button,input,label')) open(item); }}
       onContextMenu={event => context(event, item)} onKeyDown={event => {
         if (event.key === 'F10' && event.shiftKey) {

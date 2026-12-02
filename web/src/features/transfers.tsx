@@ -7,7 +7,7 @@ import { api, demoMode, demoUploadConflict } from '../lib/service';
 
 type State = 'Waiting to upload' | 'Preparing' | 'Uploading' | 'Name conflict' | 'Waiting for connection' | 'Processing' | 'Complete' | 'Failed' | 'Cancelling' | 'Cancelled';
 type Job = {
-  key: string; file: File; parent: string; destination: string; state: State;
+  key: string; file?: File; name: string; size: number; parent: string; destination: string; state: State;
   acknowledged: number; id?: string; chunkSize?: number; message?: string; cancel?: boolean;
   collision?: DriveNode; keepBoth?: boolean;
 };
@@ -15,6 +15,7 @@ type Snapshot = { jobs: Job[]; expanded: boolean };
 const terminal = (job: Job) => job.state === 'Complete' || job.state === 'Cancelled';
 const completeState = (state: string) => /^(available|complete|completed)$/i.test(state);
 const wait = (delay: number) => new Promise(resolve => window.setTimeout(resolve, delay));
+const demoLabels: Partial<Record<State, string>> = { 'Waiting to upload': 'Waiting to import', Uploading: 'Importing in this tab', Complete: 'Imported' };
 
 class Transfers {
   private snapshot: Snapshot = { jobs: [], expanded: false };
@@ -47,7 +48,8 @@ class Transfers {
 
   queue = (files: File[], parent: string, destination: string) => {
     if (!files.length) return;
-    const jobs: Job[] = files.map(file => ({ file, parent, destination, key: crypto.randomUUID(), state: 'Waiting to upload', acknowledged: 0 }));
+    const jobs: Job[] = files.map(file => ({ file, name: file.name, size: file.size, parent, destination,
+      key: crypto.randomUUID(), state: 'Waiting to upload', acknowledged: 0 }));
     this.publish([...this.snapshot.jobs, ...jobs], true);
     this.pump();
   };
@@ -93,8 +95,8 @@ class Transfers {
     let lastProgress = 0;
     try {
       let job = this.find(key);
-      if (!job.cancel && !job.id) {
-        const collision = job.keepBoth ? undefined : demoUploadConflict(job.parent, job.file.name);
+      if (!job.cancel && !job.id && job.file) {
+        const collision = job.keepBoth ? undefined : demoUploadConflict(job.parent, job.name);
         if (collision) {
           this.update(key, { state: 'Name conflict', collision });
           return;
@@ -105,11 +107,11 @@ class Transfers {
         this.refresh();
         job = this.find(key);
       }
-      if (!job.cancel && job.id && job.chunkSize) {
+      if (!job.cancel && job.id && job.chunkSize && job.file) {
         const { id, chunkSize, file } = job;
         const remote = await api.uploadState(id);
         if (completeState(remote.state)) {
-          this.update(key, { state: 'Complete', acknowledged: file.size });
+          this.update(key, { state: 'Complete', acknowledged: file.size, file: undefined });
           return;
         }
         const chunks = new Set(remote.receivedChunks);
@@ -144,7 +146,7 @@ class Transfers {
               }
             }
             if (!this.find(key).cancel || (result && 'kind' in result)) {
-              this.update(key, { state: 'Complete', acknowledged: file.size });
+              this.update(key, { state: 'Complete', acknowledged: file.size, file: undefined });
               return;
             }
           }
@@ -153,7 +155,7 @@ class Transfers {
       job = this.find(key);
       if (job.cancel) {
         if (job.id) await api.cancelUpload(job.id);
-        this.update(key, { state: 'Cancelled' });
+        this.update(key, { state: 'Cancelled', file: undefined, collision: undefined });
       }
     } catch (error) {
       const disconnected = !this.online || !this.authenticated || (error instanceof ApiError && error.status === 401);
@@ -182,8 +184,8 @@ export function TransferButton() {
   const { jobs, expanded } = useSyncExternalStore(queue.subscribe, queue.get);
   const active = jobs.filter(job => !terminal(job)).length;
   return <button type="button" className="transfer-button quiet-button" onClick={() => queue.toggle()}
-    disabled={!jobs.length} aria-expanded={jobs.length ? expanded : undefined} aria-label={`Transfers${active ? `, ${active} active` : ''}`}>
-    <Upload size={18} /><span>Transfers</span><span className="mono transfer-count">{active}</span>
+    disabled={!jobs.length} aria-expanded={jobs.length ? expanded : undefined}>
+    <Upload size={18} aria-hidden="true" /><span>Transfers</span>{' '}<span className="mono transfer-count">{active}</span>
   </button>;
 }
 
@@ -195,13 +197,14 @@ export function TransferDrawer() {
   const failed = jobs.filter(job => job.state === 'Failed').length;
   const conflicts = jobs.filter(job => job.state === 'Name conflict').length;
   const active = jobs.length - finished - failed - conflicts;
-  const total = jobs.reduce((sum, job) => sum + job.file.size, 0);
+  const total = jobs.reduce((sum, job) => sum + job.size, 0);
   const copied = jobs.reduce((sum, job) => sum + job.acknowledged, 0);
   const progress = total ? Math.min(finished === jobs.length ? 100 : 99, copied / total * 100) : (finished === jobs.length ? 100 : 0);
   const status = active ? `${active} ${active === 1 ? 'transfer' : 'transfers'} in progress` :
     conflicts ? `${conflicts} ${conflicts === 1 ? 'file needs' : 'files need'} a decision` : failed ? `${failed} failed` : 'Transfers finished';
   return <section className={`transfer-drawer${expanded ? ' expanded' : ''}`} aria-label="Transfers">
-    <button className="transfer-head" type="button" aria-expanded={expanded} aria-controls="transfer-body" onClick={() => queue.toggle()}>
+    <button className="transfer-head" type="button" aria-expanded={expanded} aria-controls={expanded ? 'transfer-body' : undefined}
+      aria-label={`${expanded ? 'Collapse' : 'Expand'} transfers: ${status}`} onClick={() => queue.toggle()}>
       <Upload size={18} /><strong>{status}</strong><progress aria-label="Overall transfer progress" max={100} value={progress} />
       <span className="mono">{bytes(copied)} / {bytes(total)}</span>{expanded ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
     </button>
@@ -210,16 +213,16 @@ export function TransferDrawer() {
       <div className="transfer-note"><span>{demoMode ? 'Local import · Files stay in this tab.' : 'Keep this tab open until uploads finish.'}</span>
         {finished > 0 && <button className="text-button" onClick={queue.clear}>Clear completed</button>}</div>
       <ul>{jobs.map(job => <li key={job.key}>
-        <div className="transfer-file"><strong title={job.file.name}>{job.file.name}</strong><span className="muted">{job.destination}</span></div>
-        <div><div>{job.state === 'Uploading' && demoMode ? 'Importing in this tab' : job.state}</div>
-          <small className="mono muted">{bytes(job.acknowledged)} / {bytes(job.file.size)}</small>
+        <div className="transfer-file"><strong title={job.name}>{job.name}</strong><span className="muted">{job.destination}</span></div>
+        <div><div>{(demoMode ? demoLabels[job.state] : undefined) ?? job.state}</div>
+          <small className="mono muted">{bytes(job.acknowledged)} / {bytes(job.size)}</small>
           {job.collision && <small className="muted">Existing: {job.collision.name} ({job.collision.kind === 'FOLDER' ? 'folder' :
-            bytes(job.collision.sizeBytes ?? 0)}) · Incoming: {bytes(job.file.size)}</small>}
+            bytes(job.collision.sizeBytes ?? 0)}) · Incoming: {bytes(job.size)}</small>}
           {job.message && <small className="error-text">{job.message}</small>}</div>
         {job.state === 'Failed' && <button className="text-button" onClick={() => queue.retry(job.key)}>Retry</button>}
         {job.state === 'Name conflict' && <><button className="text-button" onClick={() => queue.keepBoth(job.key)}>Keep both</button>
           <button className="text-button" onClick={() => queue.cancel(job.key)}>Skip</button></>}
-        {!terminal(job) && job.state !== 'Cancelling' && job.state !== 'Name conflict' && <button className="icon-button" aria-label={`Cancel ${job.file.name}`} title="Cancel transfer"
+        {!terminal(job) && job.state !== 'Cancelling' && job.state !== 'Name conflict' && <button className="icon-button" aria-label={`Cancel ${job.name}`} title="Cancel transfer"
           onClick={() => queue.cancel(job.key)}><X size={18} /></button>}
       </li>)}</ul>
     </div>}

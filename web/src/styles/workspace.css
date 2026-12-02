@@ -40,6 +40,7 @@
 }
 .search-launch:hover { background: var(--hover); }
 .search-launch kbd { margin-left: auto; background: var(--secondary); padding: 1px 5px; border-radius: 3px; }
+.search-launch kbd::before { content: attr(data-shortcut); }
 .utility-right { display: flex; align-items: center; gap: 12px; margin-left: auto; }
 .demo-label { color: var(--muted); font: 400 12px/18px var(--fact-font); white-space: nowrap; min-height: var(--icon-target); padding: 0 4px; }
 .demo-label:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }

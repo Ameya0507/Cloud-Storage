@@ -1,13 +1,15 @@
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CircleAlert, Folder, HardDrive, Menu as MenuIcon, MoreHorizontal, Search, Settings, Trash2, UserRound } from 'lucide-react';
-import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { BrowserRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { DirectoryStrip, LocationHeading } from '../components/layout';
 import { Brand, Menu, MenuItem, Modal } from '../components/ui';
 import { api, demoMode } from '../lib/service';
-import { ApiError, problem, setCsrf, type Owner } from '../lib/api';
+import { ApiError, problem, setCsrf, type DriveNode, type Owner } from '../lib/api';
 import { Login, SettingsBody, SidebarStorage, StorageBody } from '../features/account';
-import { Drive, type WorkspaceProps } from '../features/drive';
+import { Drive, useRefresh, type DriveActions, type WorkspaceProps } from '../features/drive';
+import { OperationDialog } from '../features/drive-dialogs';
+import { FileViewer, useFileViewing } from '../features/file-viewing';
 import { SearchDialog } from '../features/search';
 import { TransferButton, TransferDrawer, TransferProvider } from '../features/transfers';
 import { Trash } from '../features/trash';
@@ -94,13 +96,19 @@ function Workspace({ owner, offline, onLogout }: { owner: Owner; offline: boolea
   const [search, showSearch] = useState(false);
   const [more, showMore] = useState(false);
   const [about, showAbout] = useState(false);
+  const [restoreQueue, setRestoreQueue] = useState<DriveNode[]>([]);
   const searchButton = useRef<HTMLButtonElement>(null);
   const workspace = useRef<HTMLElement>(null);
   const location = useLocation();
   const previousPath = useRef(location.pathname);
   const { notify, outlet } = useToasts();
+  const viewing = useFileViewing();
+  const refresh = useRefresh();
   const props = { owner, offline, notify };
   const find = () => showSearch(true);
+  const queueRestore = useCallback((items: DriveNode[]) => setRestoreQueue(current => [...current, ...items]), []);
+  const recovering = restoreQueue[0];
+  const driveActions = { onSearch: find, onPreview: viewing.open, onRestoreConflict: queueRestore };
   const apple = /Mac|iPhone|iPad/.test(navigator.platform);
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
@@ -142,7 +150,7 @@ function Workspace({ owner, offline, onLogout }: { owner: Owner; offline: boolea
       <header className="utility-row">
         <Link to="/drive" className="mobile-brand"><Brand markOnly /></Link>
         <button ref={searchButton} type="button" className="search-launch" aria-label="Find a file" onClick={find}>
-          <Search size={18} /><span>Find a file</span><kbd>{apple ? '⌘ K' : 'Ctrl K'}</kbd>
+          <Search size={18} aria-hidden="true" /><span>Find a file</span><kbd aria-hidden="true" data-shortcut={apple ? '⌘ K' : 'Ctrl K'} />
         </button>
         <div className="utility-right">
           {demoMode && <button type="button" className="demo-label" onClick={() => showAbout(true)} title="About the demo workspace">Demo workspace</button>}
@@ -156,9 +164,9 @@ function Workspace({ owner, offline, onLogout }: { owner: Owner; offline: boolea
       </header>
       {offline && <div className="workspace-inner offline"><div className="banner warning" role="status"><CircleAlert size={18} />Offline. The last loaded files may be out of date. Changes are unavailable.</div></div>}
       <Routes>
-        <Route path="/drive" element={<Drive {...props} parent={owner.rootId} onSearch={find} />} />
-        <Route path="/drive/:folderId" element={<FolderRoute {...props} onSearch={find} />} />
-        <Route path="/search" element={<Drive {...props} parent={owner.rootId} search onSearch={find} />} />
+        <Route path="/drive" element={<Drive {...props} {...driveActions} parent={owner.rootId} />} />
+        <Route path="/drive/:folderId" element={<FolderRoute {...props} {...driveActions} />} />
+        <Route path="/search" element={<Drive {...props} {...driveActions} parent={owner.rootId} search />} />
         <Route path="/trash" element={<Trash {...props} />} />
         <Route path="/storage" element={<SimpleLocation title="Storage"><StorageBody /></SimpleLocation>} />
         <Route path="/settings" element={<SimpleLocation title="Settings"><SettingsBody /></SimpleLocation>} />
@@ -174,18 +182,32 @@ function Workspace({ owner, offline, onLogout }: { owner: Owner; offline: boolea
     </nav>
     <TransferDrawer />
     {outlet}
-    {search && <SearchDialog onClose={() => { showSearch(false); window.requestAnimationFrame(() => searchButton.current?.focus()); }} />}
+    {search && <SearchDialog onClose={() => { showSearch(false); window.requestAnimationFrame(() => searchButton.current?.focus()); }}
+      onPreview={item => { showSearch(false); viewing.open(item, searchButton.current); }} />}
+    {viewing.id && <FileViewer key={viewing.id} id={viewing.id} onClose={viewing.close} onError={text => notify({ text, error: true })} />}
+    {recovering && !viewing.id && <OperationDialog key={recovering.id} operation={{ kind: 'restore', item: recovering }}
+      root={owner.rootId} offline={offline} onClose={() => setRestoreQueue(queue => queue.slice(1))}
+      onDownload={() => {}} onSubmit={async values => {
+        try {
+          await api.restore(recovering.id, values);
+          notify({ text: 'Item restored.' });
+          refresh();
+        } catch (error) { return problem(error); }
+      }} />}
     {more && <Modal title="Workspace" className="navigation-dialog" onClose={() => showMore(false)}>
-      <nav aria-label="All workspace destinations"><NavItems onClick={() => showMore(false)} /><NavItems items={extraNav} onClick={() => showMore(false)} /></nav>
+      <nav aria-label="Workspace destinations">
+        <div className="tablet-drawer-links"><NavItems onClick={() => showMore(false)} /></div>
+        <NavItems items={extraNav} onClick={() => showMore(false)} />
+      </nav>
       {demoMode && <p className="muted">Demo workspace</p>}
     </Modal>}
     {about && <Modal title="Demo workspace" description="Try The Index with sample files." onClose={() => showAbout(false)}>
-      <p>Sample files show metadata only. Files you import stay in this tab. Workspace changes reset on reload; your appearance preferences are saved on this device.</p>
+      <p>Open the PDF, text, or image samples to try file previews. Some archive entries show sample metadata only. Imported files stay in this tab. Workspace changes reset on reload; appearance preferences are saved on this device.</p>
     </Modal>}
   </div>;
 }
 
-function FolderRoute(props: WorkspaceProps & { onSearch: () => void }) {
+function FolderRoute(props: WorkspaceProps & DriveActions) {
   const { folderId } = useParams();
   return <Drive {...props} parent={folderId!} />;
 }

@@ -9,7 +9,7 @@ export function DirectoryStrip({ title, ancestors = [], inFiles = false }: { tit
   const collapsed = ancestors.length > 1;
   return <nav className="directory-strip" aria-label="Current location">
     <Folder size={13} aria-hidden="true" />
-    {title !== 'Files' && inFiles && <><Link to="/drive">Files</Link><ChevronRight aria-hidden="true" size={13} /></>}
+    {inFiles && <><Link to="/drive">Files</Link><ChevronRight aria-hidden="true" size={13} /></>}
     {collapsed ? <><Menu label="Ancestor folders" trigger={<button className="crumb-overflow" aria-label="Ancestor folders"><MoreHorizontal size={16} /></button>}>
       {ancestors.map(item => <MenuItem key={item.id} onSelect={() => navigate(`/drive/${item.id}`)}>{item.name}</MenuItem>)}</Menu>
       <ChevronRight aria-hidden="true" size={13} /></> : ancestors.map(item => <span className="crumb-group" key={item.id}>

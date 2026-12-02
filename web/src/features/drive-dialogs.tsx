@@ -11,7 +11,7 @@ export type Operation =
   | { kind: 'rename'; item: DriveNode }
   | { kind: 'move'; items: DriveNode[] }
   | { kind: 'details'; item: DriveNode }
-  | { kind: 'restore'; item: TrashNode }
+  | { kind: 'restore'; item: DriveNode }
   | { kind: 'purge'; item: TrashNode };
 
 export function useAncestors(folder: DriveNode | undefined, rootId: string) {

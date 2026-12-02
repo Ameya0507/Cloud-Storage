@@ -8,6 +8,7 @@
 .menu-item[data-highlighted] { background: var(--hover); }
 .menu-item[data-disabled] { color: var(--muted); }
 .menu-heading { padding: 8px 10px; color: var(--muted); font-size: 12px; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.menu[data-state="closed"] { pointer-events: none; animation: menu-out 90ms var(--ease-out) both; }
 .dialog-scrim { position: fixed; z-index: 30; inset: 0; background: var(--scrim); animation: fade-in 180ms var(--ease-out); }
 .dialog {
   position: fixed; z-index: 31; top: 50%; left: 50%; width: min(440px, calc(100vw - 32px)); max-height: calc(100dvh - 48px);
@@ -52,14 +53,21 @@
 .suggestions > li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .search-empty { padding: 12px 4px; }
 .navigation-dialog nav { display: grid; gap: 4px; }
+.tablet-drawer-links { display: contents; }
 .navigation-dialog nav .nav-item { margin: 0; }
 .navigation-dialog > p { margin-top: 20px; }
 .transfer-drawer {
-  position: fixed; z-index: 8; left: var(--margin-width); right: 0; bottom: var(--mobile-bottom); height: 48px;
+  position: fixed; z-index: 8; left: var(--margin-width); right: 0; bottom: var(--mobile-bottom);
+  height: clamp(48px,calc(100dvh - var(--mobile-bottom) - var(--utility-height)),280px);
   border-top: 1px solid var(--rule); background: var(--raised); overflow: hidden; display: flex; flex-direction: column;
-  transition: height 260ms var(--ease-out);
+  clip-path: inset(0 0 calc(100% - 48px));
+  transform: translateY(calc(100% - 48px));
+  transition: clip-path 260ms var(--ease-out), transform 260ms var(--ease-out);
 }
-.transfer-drawer.expanded { height: min(280px,calc(100dvh - var(--mobile-bottom) - var(--utility-height))); }
+.transfer-drawer.expanded { clip-path: inset(0); transform: none; }
+@starting-style {
+  .transfer-drawer.expanded { clip-path: inset(0 0 calc(100% - 48px)); transform: translateY(calc(100% - 48px)); }
+}
 .transfer-head {
   position: relative; display: grid; grid-template-columns: 18px auto minmax(20px,1fr) auto 18px; align-items: center;
   gap: 12px; min-height: 47px; padding: 0 var(--inset); text-align: left; background: var(--raised);
@@ -112,21 +120,22 @@
 .password-input input { width: 100%; padding-right: 48px !important; }
 .password-input button { position: absolute; right: 4px; top: 50%; translate: 0 -50%; }
 .session-message { min-height: 100%; display: grid; align-content: center; justify-items: center; gap: 16px; padding: 24px; }
+.preview-pending { position: fixed; z-index: 31; inset: 0; display: grid; place-items: center; background: var(--canvas); }
 
 @supports (backdrop-filter: blur(1px)) {
   :root:not([data-opaque="true"]) .directory-strip {
     background: color-mix(in srgb,var(--canvas) 95%,transparent); backdrop-filter: blur(12px);
   }
   :root:not([data-opaque="true"]) .dialog-scrim { backdrop-filter: blur(3px); }
-  :root:not([data-opaque="true"]):has(.dialog) :is(.directory-strip,.mobile-nav,.transfer-head) { backdrop-filter: none; }
-  :root:not([data-opaque="true"]):has(.dialog) .directory-strip { background: var(--canvas); }
+  :root:not([data-opaque="true"]):has(.dialog,.index-preview,.preview-pending) :is(.directory-strip,.mobile-nav,.transfer-head) { backdrop-filter: none; }
+  :root:not([data-opaque="true"]):has(.dialog,.index-preview,.preview-pending) .directory-strip { background: var(--canvas); }
   @media (min-width: 768px) {
-    :root:not([data-opaque="true"]):not(:has(.dialog)) .transfer-drawer.expanded .transfer-head {
+    :root:not([data-opaque="true"]):not(:has(.dialog,.index-preview,.preview-pending)) .transfer-drawer.expanded .transfer-head {
       background: color-mix(in srgb,var(--raised) 96%,transparent); backdrop-filter: blur(12px);
     }
   }
   @media (max-width: 767px) {
-    :root:not([data-opaque="true"]):not(:has(.dialog)) .mobile-nav {
+    :root:not([data-opaque="true"]):not(:has(.dialog,.index-preview,.preview-pending)) .mobile-nav {
       background: color-mix(in srgb,var(--navigation) 96%,transparent); backdrop-filter: blur(12px);
     }
   }
@@ -142,6 +151,7 @@
   .dialog-head .icon-button { margin-right: 0; }
   .dialog-actions { position: sticky; bottom: 0; background: var(--raised); padding: 8px 0; }
   .search-dialog { top: 0; min-height: 100dvh; padding-top: calc(16px + env(safe-area-inset-top)); border-radius: 0; }
+  .tablet-drawer-links { display: none; }
   .details-dialog { max-height: 85dvh; }
   .menu-item { min-height: 44px; }
   .transfer-head { grid-template-columns: 18px minmax(0,1fr) auto 18px; gap: 8px; }
@@ -153,9 +163,17 @@
 }
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes menu-in { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes menu-out { to { opacity: 0; transform: translateY(-4px); } }
 @keyframes dialog-in { from { opacity: 0; transform: translateY(10px); } }
 @keyframes sheet-in { from { opacity: 0; transform: translateY(24px); } }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
+:root[data-theme-switching] :is(button,.nav-item,.transfer-drawer,.toast) { transition: none; }
+@media (prefers-reduced-transparency: reduce) {
+  :root :is(.directory-strip,.mobile-nav,.transfer-head,.dialog-scrim) { backdrop-filter: none !important; }
+  :root .directory-strip { background: var(--canvas) !important; }
+  :root .mobile-nav { background: var(--navigation) !important; }
+  :root .transfer-head { background: var(--raised) !important; }
+}
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   :root :is(.directory-strip,.mobile-nav,.transfer-head,.dialog-scrim) { backdrop-filter: none !important; }
